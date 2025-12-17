@@ -419,6 +419,7 @@ def hasCustomSchedule(kernel):
     
     for schedule_func in _SCHEDULE_REGISTRY:
         status, schedule = schedule_func(kernel, useLDSTr, TLDS)
+        print(status)
         if status == ScheduleMatchStatus.FOUND:
             return True, schedule
         elif status == ScheduleMatchStatus.UNSUPPORTED_VARIANT:
@@ -2274,3 +2275,90 @@ def _get_schedule_192x256x32_TF32(kernel, useLDSTr, TLDS):
 
     opt1 = ScheduleInfo(2, numMfma, optSchedule, syncCode, nglshift, nllshift)
     return True, opt1
+
+@RegisterSchedule(
+    tile_config=TileConfig(192, 128, 32, 2, 0, True, 0, 0),
+    dtype_predicate=isTF32,
+    vector_widths=[4, 4, 4],
+    matrix_inst=[16, 16, 32, 1],
+    mfma_wave_group=[2, 2]
+)
+def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
+    kernel["MfmaInitCVgprs"] = True
+    optSchedule = dict()
+    syncCode = []
+    syncCodeTail = []
+    nglshift = nllshift = 0 # vmcnt shift for ngl and nll
+    if isTN(kernel) and useLDSTr and TLDS==1:
+
+        # Used the following constrains to create schedule
+        #  - LRA0 + PACKA0 needs to be done before 1/4 MFMAs - index 18
+        #  - LBR0 + PACKB0 needs to be done before 2/4 MFMAs - index 36
+        #  - LRB3 + PACKB3 needs to start after 2/4 MFMAs - index 36
+        #  - LRA3 + PACKA3 needs to start after 3/4 MFMAs - index 54
+     
+
+        syncTable = [
+                    -1, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
+                    4, SWaitCnt(dscnt=6, vlcnt=-1, vscnt=-1, comment=""),
+                    17, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
+
+                    35, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
+                    35, SBarrier(comment=""),
+
+                    53, SWaitCnt(dscnt=0, vlcnt=10, vscnt=-1, comment=""),
+                    53, SBarrier(comment="")]
+
+        syncCode = syncTable[1::2]
+
+        tailTable = [
+                     -1, SNop(0),
+                     0, SNop(0),
+                     1, SNop(0),
+                     2, SNop(0),
+                     3, SNop(0),
+                     17, SNop(0),
+                     18, SNop(0),
+                     19, SNop(0),
+                     20, SNop(0),
+                     21, SNop(0),
+                     35, SWaitCnt(dscnt=0),
+                     ]
+        syncCodeTail = tailTable[1::2]
+
+        optSchedule = {
+            'SYNC'  : [syncTable[::2]],
+            'GRIncA': [[0,0,0,1,1,1,2,2,2]],
+            'GRIncB': [[3,3,3,4,4,4,5,5,5]],
+            # LDS reads into first 4 vgprs of Valu!_X!_I!+offset, then next four into Valu!_T!_I!+offset
+            #  in order to avoid copies in the cvt code
+            'LRA0': [[0,1,2,3,4,5]],
+            'LRB0': [[6,7,8,9]],
+            # Pack code contains cvt ops for converting fp32 to bf16. A and B cvt ops are identical.
+            # There are 24 ops per block of 3 mfmas.
+            # This example puts all cvt ops for one mfma in a single block, but they should be split up
+            'PackA3' : [[-1]*4 + [0]*20 + [1]*4 + [2]*20 + [3]*24],
+            'PackB3' : [[-1]*4 + [0]*20 + [1]*4 + [2]*20 ],
+            'GRB': [[35,35]*4],
+            'GRA': [[35,35]*6],
+            'LRSA': [[16]],
+            'LRSB': [[16]],
+            'LWSA': [[52]],
+            'LWSB': [[52]],
+            'LCC': [[71, 71]],
+            'LRA3': [[54,55,58,59,60,61]],
+            'LRB3': [[56,57,62,63]],
+            'PackA0' : [[17]*4 + [18]*20 + [19]*4 + [20]*20 + [21]*24],
+            'PackB0' : [[17]*4 + [18]*20 + [19]*4 + [20]*20],
+            'SNOP'   : [tailTable[::2]],
+        }
+
+        nglshift = nllshift = 10 # vmcnt shift for ngl and nll
+        nglshift = nllshift = 10 # vmcnt shift for ngl and nll
+    else:
+        return False, None
+
+    numMfma = 72
+    opt1 = ScheduleInfo(1, numMfma, optSchedule, syncCode, nglshift, nllshift, mfmaReorder=[], snopCode=syncCodeTail)
+    return True, opt1
+
