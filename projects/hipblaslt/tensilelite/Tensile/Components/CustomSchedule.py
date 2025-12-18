@@ -181,6 +181,7 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
                       ):
 
     module = Module()
+    import pdb;pdb.set_trace()
 
     globalReadIncACode = removeComments(globalReadIncACode)
     globalReadIncBCode = removeComments(globalReadIncBCode)
@@ -230,7 +231,11 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
     assert opt1.numMfma == len(mfmaCode)
 
 
-    for _, indexList in opt1.optSchedule.items():
+    for x, indexList in opt1.optSchedule.items():
+        if len(indexList) > opt1.numCodePaths:
+            import pdb;pdb.set_trace()
+            print("uh oh")
+
         assert len(indexList) <= opt1.numCodePaths
 
     if len(opt1.mfmaReorder) > 0:
@@ -2291,6 +2296,7 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
     nglshift = nllshift = 0 # vmcnt shift for ngl and nll
     if isTN(kernel) and useLDSTr and TLDS==1:
 
+        kernel["UsePLRPack"] = True
         # Used the following constrains to create schedule
         #  - LRA0 + PACKA0 needs to be done before 1/4 MFMAs - index 18
         #  - LBR0 + PACKB0 needs to be done before 2/4 MFMAs - index 36
@@ -2300,14 +2306,28 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
 
         syncTable = [
                     -1, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
-                    4, SWaitCnt(dscnt=6, vlcnt=-1, vscnt=-1, comment=""),
-                    17, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
 
-                    35, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
-                    35, SBarrier(comment=""),
 
-                    53, SWaitCnt(dscnt=0, vlcnt=10, vscnt=-1, comment=""),
-                    53, SBarrier(comment="")]
+                    6, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA0"),
+                    11, SWaitCnt(dscnt=6, vlcnt=-1, vscnt=-1, comment="wait for all LRA0"),
+
+
+                    18, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB0"),
+                    21, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB0"),
+                    21, SBarrier(comment="Barrier before GRA&GRB"),
+
+                    36, SWaitCnt(dscnt=-1, vlcnt=10, vscnt=-1, comment="Wait for prev GRA&GRB"),
+                    36, SBarrier(comment=""),
+
+                    43, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB3"),
+                    48, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB3"),
+
+
+
+                    60, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA3"),
+                    65, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRA3"),
+
+                    ]
 
         syncCode = syncTable[1::2]
 
@@ -2332,24 +2352,38 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
             'GRIncB': [[3,3,3,4,4,4,5,5,5]],
             # LDS reads into first 4 vgprs of Valu!_X!_I!+offset, then next four into Valu!_T!_I!+offset
             #  in order to avoid copies in the cvt code
+
+            #  - LRA0 + PACKA0 needs to be done before 1/4 MFMAs - index 18
             'LRA0': [[0,1,2,3,4,5]],
-            'LRB0': [[6,7,8,9]],
+             # First two LRA0 need to be done by 7, all LRA0 done at 11
+            'PackA0' : [[7]*4 + [8]*10 + [9]*10 + [12]*4 + [13]*20 + [14]*8 + [15]*8 + [16]*8],
+
+            #  - LBR0 + PACKB0 needs to be done before 2/4 MFMAs - index 36
+            'LRB0': [[12,13,14,15]],
+             # First two LRB0 need to be done at 18, all LRB0 done by 21
+            'PackB0' : [[19]*4 + [20]*20 + [22]*4 + [23]*4 + [24]*4 + [25]*4 + [26]*4 + [27]*4 ],
             # Pack code contains cvt ops for converting fp32 to bf16. A and B cvt ops are identical.
             # There are 24 ops per block of 3 mfmas.
             # This example puts all cvt ops for one mfma in a single block, but they should be split up
-            'PackA3' : [[-1]*4 + [0]*20 + [1]*4 + [2]*20 + [3]*24],
-            'PackB3' : [[-1]*4 + [0]*20 + [1]*4 + [2]*20 ],
-            'GRB': [[35,35]*4],
+            'GRB': [[22,22] + [23,23] + [24,24] + [25,25]],
             'GRA': [[35,35]*6],
             'LRSA': [[16]],
             'LRSB': [[16]],
             'LWSA': [[52]],
             'LWSB': [[52]],
             'LCC': [[71, 71]],
-            'LRA3': [[54,55,58,59,60,61]],
-            'LRB3': [[56,57,62,63]],
-            'PackA0' : [[17]*4 + [18]*20 + [19]*4 + [20]*20 + [21]*24],
-            'PackB0' : [[17]*4 + [18]*20 + [19]*4 + [20]*20],
+
+            # we need a barrier on the previous GRA&GRB
+            #  - LRB3 + PACKB3 needs to start after 2/4 MFMAs - index 36
+            'LRB3': [[37, 38, 39, 40]],
+             # First two LRB3 need to be done by 43, all LRB3 done at 48 
+            'PackB3' : [[44]*4 + [45]*7 + [46]*7 + [47]*6 + [49]*4 + [50]*20 ],
+
+            #  - LRA3 + PACKA3 needs to start after 3/4 MFMAs - index 54
+            'LRA3': [[54,55,56,57,58,59]],
+             # First two LRA3 need to be done by 61, all LRB0 done at 65. 
+            'PackA3' : [[61]*4 + [62]*20 + [66]*4 + [67]*20 + [68]*24],
+
             'SNOP'   : [tailTable[::2]],
         }
 
