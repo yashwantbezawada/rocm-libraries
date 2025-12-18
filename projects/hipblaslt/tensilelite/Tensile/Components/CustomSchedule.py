@@ -181,7 +181,6 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
                       ):
 
     module = Module()
-    import pdb;pdb.set_trace()
 
     globalReadIncACode = removeComments(globalReadIncACode)
     globalReadIncBCode = removeComments(globalReadIncBCode)
@@ -424,7 +423,6 @@ def hasCustomSchedule(kernel):
     
     for schedule_func in _SCHEDULE_REGISTRY:
         status, schedule = schedule_func(kernel, useLDSTr, TLDS)
-        print(status)
         if status == ScheduleMatchStatus.FOUND:
             return True, schedule
         elif status == ScheduleMatchStatus.UNSUPPORTED_VARIANT:
@@ -2292,7 +2290,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
     kernel["MfmaInitCVgprs"] = True
     optSchedule = dict()
     syncCode = []
-    syncCodeTail = []
     nglshift = nllshift = 0 # vmcnt shift for ngl and nll
     if isTN(kernel) and useLDSTr and TLDS==1:
 
@@ -2330,21 +2327,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
                     ]
 
         syncCode = syncTable[1::2]
-
-        tailTable = [
-                     -1, SNop(0),
-                     0, SNop(0),
-                     1, SNop(0),
-                     2, SNop(0),
-                     3, SNop(0),
-                     17, SNop(0),
-                     18, SNop(0),
-                     19, SNop(0),
-                     20, SNop(0),
-                     21, SNop(0),
-                     35, SWaitCnt(dscnt=0),
-                     ]
-        syncCodeTail = tailTable[1::2]
 
         optSchedule = {
             'SYNC'  : [syncTable[::2]],
@@ -2384,7 +2366,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
              # First two LRA3 need to be done by 61, all LRB0 done at 65. 
             'PackA3' : [[61]*4 + [62]*20 + [66]*4 + [67]*20 + [68]*24],
 
-            'SNOP'   : [tailTable[::2]],
         }
 
         nglshift = nllshift = 10 # vmcnt shift for ngl and nll
@@ -2393,6 +2374,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
         return False, None
 
     numMfma = 72
-    opt1 = ScheduleInfo(1, numMfma, optSchedule, syncCode, nglshift, nllshift, mfmaReorder=[], snopCode=syncCodeTail)
+    opt1 = ScheduleInfo(1, numMfma, optSchedule, syncCode, nglshift, nllshift)
     return True, opt1
 
