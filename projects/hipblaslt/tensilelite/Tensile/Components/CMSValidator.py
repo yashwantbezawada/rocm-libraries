@@ -1230,7 +1230,7 @@ def verify_packs_start_and_end_at_correct_indices(schedule_info: 'ScheduleInfo',
     kernel = context["kernel"]
     timeline = Timeline(relevant_names, code_path, schedule_info, kernel)
     
-    set_lr_needed_by_for_VMFMA(timeline, kernel)
+    set_lr_needed_by_for_VMFMA(timeline, kernel, schedule_info.mfmaReorder)
     hook_up_packs(timeline)
     apply_swaits(timeline)
     apply_barriers(timeline)
