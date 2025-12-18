@@ -61,6 +61,9 @@ class CMSValidationTestBase(unittest.TestCase):
         if self.kernel.get("UseF32XEmulation", False):
             self.num_vmfma *= 3
         
+
+        # TODO: Use matrixInstructionToMIParameters from MatrixInstruction.py instead of re-implementing same logic.
+        ASSERT
         # Compute MIInputPerThread from MatrixInstruction parameters
         # MIInputPerThread = MatrixInstM × MatrixInstK × MatrixInstB ÷ WavefrontSize
         mi = self.kernel["MatrixInstruction"]
