@@ -365,9 +365,19 @@ class Pack(ValidatorInstruction):
     def validate(self) -> str | None:
         if self.must_start_after < self.issued_at < self.needed_by:
             return None
-        
+
         issued_at = floor(self.issued_at) % self.num_vmfma
         needed_by = floor(self.needed_by) % self.num_vmfma
+
+        # Issued too early
+        if self.issued_at < self.must_start_after:
+            # NOTE: Don't have to check equality case, since only 1 instruction can be issued at any point in time.
+            return f"{self.name} at index {issued_at} is not valid. Must start after index {floor(self.must_start_after) % self.num_vmfma}."
+        
+        # Issued too late
+        if self.issued_at > self.needed_by:
+            return f"{self.name} at index {issued_at} is not valid. Issued at index {issued_at} is after the first corresponding LR1 @ idx={needed_by}."
+        
         # TODO: How to handle the case where the Packed is needed by the next iteration?
         return f"{self.name} at index {issued_at} is not valid. Packed at index {issued_at} is needed by index {needed_by}."
 
@@ -631,7 +641,12 @@ class Timeline:
             if loop == NO_LOCAL_LOAD_LOOP:
                 return instruction.name == "LRA0" or instruction.name == "LRB0"
             return True
-        else:  # TODO: Handle Pack commands in NLL and NGL
+        elif isinstance(instruction, Pack):
+            # Only Packs for LR0s are issued in the NLL
+            if loop == NO_LOCAL_LOAD_LOOP:
+                return instruction.name == "PackA0" or instruction.name == "PackB0"
+            return True
+        else:
             return True
    
     def __len__(self):
@@ -820,29 +835,76 @@ def set_gr_needed_by_from_lrs(timeline: Timeline, swap_global_read_order: bool) 
             for _, gr in grs:
                 gr.needed_by = LR_target.issued_at
 
-def hook_up_packs(timeline: Timeline) -> None:
+def hook_up_packs(timeline: Timeline, kernel: 'Solution') -> None:
     """
     TODO
     """
-
     for loop in timeline.loops:
-        # TODO: 0. Map Pack and LR names
+        for pack_name in timeline.get_instruction_names():
+            if not pack_name.startswith("Pack"):
+                continue
+            packs = timeline.get_instructions(pack_name, loop)
+            local_reads = timeline.get_instructions(pack_name.replace("Pack", "LR"), loop)
+            tile_name = pack_name[4]  # "A" or "B"
+            
+            if kernel.get("UseF32XEmulation", False):
+                # TODO: Check tf32
+                # TODO: use base 
+                # TODO: Also account for Pack-Pack dependencies.
+                pass
+            else:
+                # For BF16/Half: compute expected pack count using full formula from LocalRead.py
+                # total_packs = numVectorsPerTile × numReadsPerVector × numVgpr × 2 × num_element_pairs
+                bpe = 2  # BF16/Half bytes per element
+                bpr = 4  # bytes per register
+                
+                mi_input_per_thread = kernel["MIInputPerThread"]
+                num_element_pairs = (mi_input_per_thread * bpe) // bpr
 
-        # TODO: 1. Find mapping between LR and Pack
-        # Mapping between a given pack instructions and the LR's data that it packs.
-        # Can be:
-        # - 1 Pack  -> 1 LR
-        # - 1 Pack  -> N LRs
-        # - N Packs -> 1 LR
-        pack_to_lrs = defaultdict(list)
-    
-        # TODO: 2. From mapping, updating Pack.needed_by to be the same as the LR.needed_by.
-        #       If multiple LRs, ensure they're the same.
-
-
-        # TODO: 3. From mapping update Pack.must_start_after to be equal to LR.guaranteed_by.
-        #       If multiple for all LRs that map to the same Pack.
-    pass
+                # For BF16/Half: each Pack uses 2 consecutive LRs (D registers).
+                # Pack ordering follows the v_perm loop in LocalRead.py:
+                #   for vectorIdx in range(0, 2):        # V0, V1
+                #       for elementIdx in range(0, num_element_pairs):
+                #           pack uses D[elementIdx*2] and D[elementIdx*2+1]
+                #
+                # So element_idx = pack_position % num_element_pairs
+                # And LR indices are: elementIdx*2 and elementIdx*2+1
+                
+                pack_to_lrs: dict[int, list[tuple[int, LocalRead]]] = {}
+                
+                for pack_idx, (pack_pos, pack) in enumerate(packs):
+                    # Determine which element pair this pack uses
+                    element_idx = pack_idx % num_element_pairs
+                    
+                    # Get the 2 LR indices this pack depends on
+                    lr_idx_0 = element_idx * 2
+                    lr_idx_1 = element_idx * 2 + 1
+                    
+                    # Map to actual LR instructions
+                    if lr_idx_0 < len(local_reads) and lr_idx_1 < len(local_reads):
+                        pack_to_lrs[pack_idx] = [local_reads[lr_idx_0], local_reads[lr_idx_1]]
+                    else:
+                        assert False, f"{pack_name}-{pack_idx} requires LR indices {lr_idx_0}, {lr_idx_1} but only {len(local_reads)} LRs available"
+                
+                # Update Pack timing constraints based on LR dependencies
+                for pack_idx, (pack_pos, pack) in enumerate(packs):
+                    lr_deps = pack_to_lrs.get(pack_idx, [])
+                    if not lr_deps:
+                        continue
+                    
+                    # Pack.needed_by = same as its LRs' needed_by (when the packed data is consumed)
+                    # All LRs for a pack should have the same needed_by since they're consumed together
+                    needed_by_values = [lr.needed_by for (_, lr) in lr_deps]
+                    if len(set(needed_by_values)) == 1:
+                        pack.needed_by = needed_by_values[0]
+                    else:
+                        # If different, use the earliest (most restrictive)
+                        pack.needed_by = min(needed_by_values)
+                    
+                    # Pack.must_start_after = max of all LRs' guaranteed_by (when LR data is available)
+                    # Pack can only start after ALL its source LRs have completed
+                    guaranteed_by_values = [lr.guaranteed_by for (_, lr) in lr_deps]
+                    pack.must_start_after = max(guaranteed_by_values)
 
 
 def validate_timeline(timeline: Timeline) -> Optional[str]:
@@ -1226,14 +1288,19 @@ def verify_packs_start_and_end_at_correct_indices(schedule_info: 'ScheduleInfo',
     """
     Ensure that the Packs start and end at the correct indices.
     """
-    relevant_names = ["PackA", "PackB"]
+    relevant_names = ["SYNC"]
+    for num in [0, 1, 3]:
+        relevant_names.append(f"PackA{num}")
+        relevant_names.append(f"PackB{num}")
+        relevant_names.append(f"LRA{num}")
+        relevant_names.append(f"LRB{num}")
     kernel = context["kernel"]
     timeline = Timeline(relevant_names, code_path, schedule_info, kernel)
     
-    set_lr_needed_by_for_VMFMA(timeline, kernel, schedule_info.mfmaReorder)
-    hook_up_packs(timeline)
     apply_swaits(timeline)
     apply_barriers(timeline)
+    set_lr_needed_by_for_VMFMA(timeline, kernel, schedule_info.mfmaReorder)
+    hook_up_packs(timeline, kernel)
 
     message = validate_timeline(timeline)
     if message:

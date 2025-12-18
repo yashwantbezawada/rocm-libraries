@@ -60,6 +60,32 @@ class CMSValidationTestBase(unittest.TestCase):
         self.num_vmfma *= self.kernel["DepthU"] // self.kernel["MatrixInstruction"][2]
         if self.kernel.get("UseF32XEmulation", False):
             self.num_vmfma *= 3
+        
+        # Compute MIInputPerThread from MatrixInstruction parameters
+        # MIInputPerThread = MatrixInstM × MatrixInstK × MatrixInstB ÷ WavefrontSize
+        mi = self.kernel["MatrixInstruction"]
+        wavefront_size = self.kernel.get("WavefrontSize", 64)
+        mi_input_per_thread = mi[0] * mi[2] * mi[3] // wavefront_size
+        self.kernel["MIInputPerThread"] = mi_input_per_thread
+        self.kernel["MIInputPerThreadA"] = mi_input_per_thread
+        self.kernel["MIInputPerThreadB"] = mi_input_per_thread
+        
+        # Compute VectorWidth (same algorithm as Solution.py)
+        # For BF16: regPerElem = 0.5, so optVW starts at 8
+        # VectorWidth = largest power of 2 that divides MIWaveTile, up to optVW
+        bpe = 2  # BF16 bytes per element
+        bpr = 4  # bytes per register
+        reg_per_elem = bpe / bpr  # 0.5 for BF16
+        opt_vw = int(4 // reg_per_elem)  # 8 for BF16
+        
+        for tc in ["A", "B"]:
+            mi_wave_tile = self.kernel[f"MIWaveTile{tc}"]
+            vw = opt_vw
+            while vw > 1:
+                if mi_wave_tile % vw == 0:
+                    break
+                vw //= 2
+            self.kernel[f"VectorWidth{tc}"] = vw
 
     def validate(
         self,
