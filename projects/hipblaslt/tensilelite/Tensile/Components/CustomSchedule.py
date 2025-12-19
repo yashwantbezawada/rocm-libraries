@@ -2299,8 +2299,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
         #  - LBR0 + PACKB0 needs to be done before 2/4 MFMAs - index 36
         #  - LRB3 + PACKB3 needs to start after 2/4 MFMAs - index 36
         #  - LRA3 + PACKA3 needs to start after 3/4 MFMAs - index 54
-     
-
         syncTable = [
                     -1, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
 
@@ -2311,7 +2309,7 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
                     23, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB0"),
                     23, SBarrier(comment="Barrier before GRA&GRB"),
 
-                    40, SWaitCnt(dscnt=-1, vlcnt=10, vscnt=-1, comment="Wait for prev GRA&GRB"),
+                    40, SWaitCnt(dscnt=-1, vlcnt=4, vscnt=-1, comment="Wait for prev GRA&GRB"),
                     40, SBarrier(comment=""),
 
                     47, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB3"),
@@ -2338,7 +2336,8 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
             #'PackB0' : [[19]*4 + [20]*20 + [22]*4 + [23]*4 + [24]*4 + [25]*4 + [26]*4 + [27]*4 ],
             'PackB0' : [create_range(19,4,22, repeat=3) +  create_range(24,12,35, repeat=3) ],
             'GRB': [[36,36] + [37,37] + [38,38] + [39,39]],
-            'GRA': [[35,35]*6],
+            #'GRA': [[35,35]*6],
+            'GRA': [[41,41,42,42,43,43,44,44,45,45,46,46]],
             'LRSA': [[36]],
             'LRSB': [[36]],
             'LWSA': [[52]],
@@ -2363,6 +2362,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
         return False, None
 
     numMfma = 72
-    opt1 = ScheduleInfo(1, numMfma, optSchedule, syncCode, nglshift, nllshift)
+    opt1 = ScheduleInfo(2, numMfma, optSchedule, syncCode, nglshift, nllshift)
     return True, opt1
 
