@@ -1288,6 +1288,10 @@ def verify_packs_start_and_end_at_correct_indices(schedule_info: 'ScheduleInfo',
     """
     Ensure that the Packs start and end at the correct indices.
     """
+    if kernel.get("UseF32XEmulation", False):
+        printWarning("Validation of Packs not supported for F32X emulation.")
+        return True, ""
+
     relevant_names = ["SYNC"]
     for num in [0, 1, 3]:
         relevant_names.append(f"PackA{num}")
