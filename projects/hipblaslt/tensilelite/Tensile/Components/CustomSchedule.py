@@ -2309,14 +2309,18 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
                     23, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB0"),
                     23, SBarrier(comment="Barrier before GRA&GRB"),
 
-                    40, SWaitCnt(dscnt=-1, vlcnt=4, vscnt=-1, comment="Wait for prev GRA&GRB"),
-                    40, SBarrier(comment=""),
+                    44, SWaitCnt(dscnt=-1, vlcnt=10, vscnt=-1, comment="Wait for prev GRA&GRB"),
+                    44, SBarrier(comment=""),
 
-                    47, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB3"),
-                    51, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB3"),
+                    49, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB3"),
+                    56, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB3"),
 
-                    60, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA3"),
-                    65, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRA3"),
+
+                    57, SWaitCnt(dscnt=-1, vlcnt=10, vscnt=-1, comment="Wait for prev GRA&GRB"),
+                    57, SBarrier(comment=""),
+
+                    61, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA3"),
+                    68, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRA3"),
 
                     ]
 
@@ -2335,9 +2339,10 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
              # First two LRB0 need to be done at 18, all LRB0 done by 23
             #'PackB0' : [[19]*4 + [20]*20 + [22]*4 + [23]*4 + [24]*4 + [25]*4 + [26]*4 + [27]*4 ],
             'PackB0' : [create_range(19,4,22, repeat=3) +  create_range(24,12,35, repeat=3) ],
-            'GRB': [[36,36] + [37,37] + [38,38] + [39,39]],
-            #'GRA': [[35,35]*6],
-            'GRA': [[41,41,42,42,43,43,44,44,45,45,46,46]],
+            'GRB': [[36,36,38,38,40,40,42,42],
+                    [37,37,39,39,41,41,43,43]],
+            'GRA': [[45,45,47,47,49,49,51,51,53,53,55,55],
+                    [46,46,48,48,50,50,52,52,54,54,56,56]],
             'LRSA': [[36]],
             'LRSB': [[36]],
             'LWSA': [[52]],
@@ -2345,14 +2350,15 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
             'LCC': [[71, 71]],
             # we need a barrier on the previous GRA&GRB
             #  - LRB3 + PACKB3 needs to start after 2/4 MFMAs - index 36
-            'LRB3': [[41, 42, 43, 44]],
+            #'LRB3': [[41, 42, 43, 44]],
+            'LRB3': [[45, 46, 47, 48]],
              # First two LRB3 need to be done by 43, all LRB3 done at 48 
-            'PackB3' : [create_range(48,12,71, repeat=4)],
+            'PackB3' : [create_range(50,12,71, repeat=4)],
 
             #  - LRA3 + PACKA3 needs to start after 3/4 MFMAs - index 54
-            'LRA3': [[54,55,56,57,58,59]],
+            'LRA3': [[58,59,60,61,62,63]],
              # First two LRA3 need to be done by 61, all LRB0 done at 65. 
-            'PackA3' : [create_range(61,12,71, repeat=6)],
+            'PackA3' : [create_range(62,12,71, repeat=6)],
 
         }
 
