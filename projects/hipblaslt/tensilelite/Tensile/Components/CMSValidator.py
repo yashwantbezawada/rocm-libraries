@@ -839,20 +839,22 @@ def hook_up_packs(timeline: Timeline, kernel: 'Solution') -> None:
     """
     TODO
     """
-    for loop in timeline.loops:
+    for i_loop, loop in enumerate(timeline.loops):
         for pack_name in timeline.get_instruction_names():
             if not pack_name.startswith("Pack"):
                 continue
             packs = timeline.get_instructions(pack_name, loop)
-            local_reads = timeline.get_instructions(pack_name.replace("Pack", "LR"), loop)
+            lr_names = pack_name.replace("Pack", "LR")
+            # TODO: What's this for?
             tile_name = pack_name[4]  # "A" or "B"
             
             if kernel.get("UseF32XEmulation", False):
                 # TODO: Check tf32
                 # TODO: use base 
                 # TODO: Also account for Pack-Pack dependencies.
-                pass
+                return
             else:
+                # TODO: Magic numbers, can they be read from somewhere?
                 # For BF16/Half: compute expected pack count using full formula from LocalRead.py
                 # total_packs = numVectorsPerTile × numReadsPerVector × numVgpr × 2 × num_element_pairs
                 bpe = 2  # BF16/Half bytes per element
@@ -870,9 +872,21 @@ def hook_up_packs(timeline: Timeline, kernel: 'Solution') -> None:
                 # So element_idx = pack_position % num_element_pairs
                 # And LR indices are: elementIdx*2 and elementIdx*2+1
                 
-                pack_to_lrs: dict[int, list[tuple[int, LocalRead]]] = {}
+                if kernel.get("UsePLRPack", False):
+                    # 1. Skip loop if it's the first loop for Pack1/3 since we don't have LRs to hook up to.
+                    #    The same insturctions will be handled in the next loop.
+                    if i_loop == 0 and not pack_name.endswith("0"):
+                        continue
+                    if pack_name.endswith("0"):
+                        local_reads = timeline.get_instructions(lr_names, loop)
+                    else:
+                        # 2. If not first loop and Pack1/3, get LRs from previous iterations rather than first iteration
+                        local_reads = timeline.get_instructions(lr_names, timeline.loops[i_loop - 1])
+                else:
+                    local_reads = timeline.get_instructions(lr_names, loop)
+                pack_to_lrs: dict[int, list[LocalRead]] = {}
                 
-                for pack_idx, (pack_pos, pack) in enumerate(packs):
+                for pack_idx, (_, pack) in enumerate(packs):
                     # Determine which element pair this pack uses
                     element_idx = pack_idx % num_element_pairs
                     
@@ -881,30 +895,14 @@ def hook_up_packs(timeline: Timeline, kernel: 'Solution') -> None:
                     lr_idx_1 = element_idx * 2 + 1
                     
                     # Map to actual LR instructions
-                    if lr_idx_0 < len(local_reads) and lr_idx_1 < len(local_reads):
-                        pack_to_lrs[pack_idx] = [local_reads[lr_idx_0], local_reads[lr_idx_1]]
-                    else:
+                    if not (lr_idx_0 < len(local_reads) and lr_idx_1 < len(local_reads)):
                         assert False, f"{pack_name}-{pack_idx} requires LR indices {lr_idx_0}, {lr_idx_1} but only {len(local_reads)} LRs available"
-                
-                # Update Pack timing constraints based on LR dependencies
-                for pack_idx, (pack_pos, pack) in enumerate(packs):
-                    lr_deps = pack_to_lrs.get(pack_idx, [])
-                    if not lr_deps:
-                        continue
                     
-                    # Pack.needed_by = same as its LRs' needed_by (when the packed data is consumed)
-                    # All LRs for a pack should have the same needed_by since they're consumed together
-                    needed_by_values = [lr.needed_by for (_, lr) in lr_deps]
-                    if len(set(needed_by_values)) == 1:
-                        pack.needed_by = needed_by_values[0]
-                    else:
-                        # If different, use the earliest (most restrictive)
-                        pack.needed_by = min(needed_by_values)
-                    
-                    # Pack.must_start_after = max of all LRs' guaranteed_by (when LR data is available)
-                    # Pack can only start after ALL its source LRs have completed
-                    guaranteed_by_values = [lr.guaranteed_by for (_, lr) in lr_deps]
-                    pack.must_start_after = max(guaranteed_by_values)
+                    pack_to_lrs = [local_reads[lr_idx_0][1], local_reads[lr_idx_1][1]]
+                    # Min is most restrictive since `needed_by` is an upper bound on issued_at.
+                    pack.needed_by = min(lr.needed_by for lr in pack_to_lrs)
+                    # Max is most restrictive since `guaranteed_by` is a lower bound on issued_at.
+                    pack.must_start_after = max(lr.guaranteed_by for lr in pack_to_lrs)
 
 
 def validate_timeline(timeline: Timeline) -> Optional[str]:
@@ -1396,7 +1394,7 @@ def isValid(scheduleInfo: 'ScheduleInfo', context: dict) -> tuple[bool, str]:
         verify_correct_number_of_instructions,
         verify_ascending_order,
         verify_lrs_finished_before_vmfma,
-        # verify_packs_start_and_end_at_correct_indices,
+        verify_packs_start_and_end_at_correct_indices,
         verify_global_reads_not_too_early,
         verify_grs_finish_before_lrs,
         verify_scc_overlap,
