@@ -388,6 +388,22 @@ struct problem_t {
 };
 
 /**
+ * @brief Struct to define various workgroup mapping parameters.
+ *
+ * Contains all the parameters needed to describe various workgroup mapping parameters.
+ */
+struct workgroup_mapping_t {
+  /// Workgroup mapping chunk size.
+  std::size_t wgmxccchunk = 0;
+
+  /// Workgroup mapping size.
+  std::size_t wgmxcc = 8;
+
+  /// Workgroup mapping size.
+  int32_t wgm = 1;
+};
+
+/**
  * @brief Get runtime options from config, or global singleton if config doesn't specify.
  *
  * @param config Configuration struct (may contain runtime_opts pointer)
