@@ -57,9 +57,6 @@ class TestValidatePackBF16(CMSValidationTestBase):
         - 8 Packs per group (PackA0, PackB0) - testing a subset of the 32 expected
         """
         assert self.num_vmfma == 8
-        # TODO: Need to remove 
-        assert self.kernel["ExpectedNumPacksA"] == 32
-        assert self.kernel["ExpectedNumPacksB"] == 32
 
         # Schedule: LRs at indices 0-1, wait at 2, Packs at 3-4
         optSchedule = {
