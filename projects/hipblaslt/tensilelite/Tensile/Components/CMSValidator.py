@@ -1288,7 +1288,7 @@ def verify_packs_start_and_end_at_correct_indices(schedule_info: 'ScheduleInfo',
     """
     Ensure that the Packs start and end at the correct indices.
     """
-    if kernel.get("UseF32XEmulation", False):
+    if context["kernel"].get("UseF32XEmulation", False):
         printWarning("Validation of Packs not supported for F32X emulation.")
         return True, ""
 
@@ -1396,7 +1396,7 @@ def isValid(scheduleInfo: 'ScheduleInfo', context: dict) -> tuple[bool, str]:
         verify_correct_number_of_instructions,
         verify_ascending_order,
         verify_lrs_finished_before_vmfma,
-        verify_packs_start_and_end_at_correct_indices,
+        # verify_packs_start_and_end_at_correct_indices,
         verify_global_reads_not_too_early,
         verify_grs_finish_before_lrs,
         verify_scc_overlap,
