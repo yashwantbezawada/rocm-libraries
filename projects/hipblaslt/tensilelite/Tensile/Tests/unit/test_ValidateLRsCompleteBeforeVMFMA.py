@@ -264,11 +264,10 @@ class TestValidateLRsCompleteBeforeVMFMA(CMSValidationTestBase):
         Case where each LR reads more than 1 WaveTile worth of data.
         Even though there are 4 tiles of A and 4 of B there are only 2 LRAs and 2 LRBs, each loading 2 tiles of A and B respectively.
         """
-        from test_CustomSchedule import create_base_kernel
-        self.kernel = create_base_kernel()
-        self.kernel["MIWaveTileA"] = 4
-        self.kernel["MIWaveTileB"] = 4
-        self.num_vmfma = 2 * self.kernel["MIWaveTileA"] * self.kernel["MIWaveTileB"]
+        self.setUp({
+            "MIWaveTileA": 4,
+            "MIWaveTileB": 4
+        })
         assert self.num_vmfma == 32
         
         optSchedule = {
