@@ -21,33 +21,30 @@
 ################################################################################
 
 import pytest
-from unittest.mock import MagicMock
 
 from Tensile.Components.CustomSchedule import hasCustomSchedule, ScheduleInfo
 from Tensile.Components.CMSValidator import isValid
 from Tensile.Common import IsaVersion
+from Tensile.Common.DataType import DataType
 
-# Helper to create a mock data type
-def _mock_dtype(is_16bit=False, is_8bit=False, num_bytes=4):
-    mock = MagicMock()
-    mock.isHalf.return_value = is_16bit
-    mock.isBFloat16.return_value = False # Assuming isHalf is enough for is16bit
-    mock.isInt8.return_value = is_8bit
-    mock.is8bitFloat.return_value = False # Assuming isInt8 is enough for is8bit
-    mock.numBytes.return_value = num_bytes
-    return mock
 
 # Base kernel configuration factory
 def create_base_kernel():
+    mi = [16, 16, 32, 1]  # Default MatrixInstruction
+    wavefront_size = 64   # Default WavefrontSize
+    # MIInputPerThread = MatrixInstM × MatrixInstK × MatrixInstB ÷ WavefrontSize
+    mi_input_per_thread = mi[0] * mi[2] * mi[3] // wavefront_size
+
     kernel = {
         "UseCustomMainLoopSchedule": True,
         "EnableMatrixInstruction": True,
         "UnrollLoopSwapGlobalReadOrder": False,
         "ISA": IsaVersion(9,5,0),
+        "WavefrontSize": wavefront_size,
         "ProblemType": {
-            "DataType": _mock_dtype(),
-            "DataTypeA": _mock_dtype(),
-            "DataTypeB": _mock_dtype(),
+            "DataType": DataType("S"),      # Single/Float (4 bytes)
+            "DataTypeA": DataType("S"),
+            "DataTypeB": DataType("S"),
             "TransposeA": False,
             "TransposeB": False,
         },
@@ -58,7 +55,7 @@ def create_base_kernel():
         "WaveSeparateGlobalReadA": 0,
         "WaveSeparateGlobalReadB": 0,
         "Use64bShadowLimit" : 1,
-        "MatrixInstruction": [16,16,32,1],
+        "MatrixInstruction": mi,
         "MIWaveGroup": [],
         "LDSTrInst": False,
         "TransposeLDS": 0,
@@ -68,6 +65,9 @@ def create_base_kernel():
         "UseF32XEmulation": False,
         "MIWaveTileA": 2,
         "MIWaveTileB": 2,
+        "MIInputPerThread": mi_input_per_thread,
+        "MIInputPerThreadA": mi_input_per_thread,
+        "MIInputPerThreadB": mi_input_per_thread,
     }
     return kernel
 
@@ -89,7 +89,7 @@ class TestCustomScheduleBF16:
         TT = transA and transB
 
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -131,7 +131,7 @@ class TestCustomScheduleBF16:
         """Tests the 256x256x128 8-bit TNschedule."""
 
         kernel = create_base_kernel()
-        dtype_8bit = _mock_dtype(is_8bit=True, num_bytes=1)
+        dtype_8bit = DataType("I8")  # Int8 (8-bit, 1 byte)
         kernel["ProblemType"].update({
             "DataType": dtype_8bit, "DataTypeA": dtype_8bit, "DataTypeB": dtype_8bit,
             "TransposeA": True, "TransposeB": False
@@ -155,7 +155,7 @@ class TestCustomScheduleBF16:
     def test_schedule_256x96x64_16bit_TN(self):
         """Tests the 256x96x64 16-bit TN schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": True, "TransposeB": False
@@ -182,7 +182,7 @@ class TestCustomScheduleBF16:
         NN = not transA and not transB
         NT = not transA and transB
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -217,7 +217,7 @@ class TestCustomScheduleBF16:
 
         """Tests the 256x192x64 16-bit TN schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -242,7 +242,7 @@ class TestCustomScheduleBF16:
     def test_schedule_160x256x64_16bit(self, transA, transB):
         """Tests the 160x256x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -267,7 +267,7 @@ class TestCustomScheduleBF16:
     def test_schedule_256x160x64_16bit(self, transA, transB):
         """Tests the 256x160x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -293,7 +293,7 @@ class TestCustomScheduleBF16:
     def test_schedule_256x240x64_16bit(self, transA, transB):
         """Tests the 256x240x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -318,7 +318,7 @@ class TestCustomScheduleBF16:
     def test_schedule_256x208x64_16bit(self, transA, transB):
         """Tests the 256x208x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -342,7 +342,7 @@ class TestCustomScheduleBF16:
     def test_schedule_224x256x64_16bit_TN(self):
         """Tests the 224x256x64 16-bit TN schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": True, "TransposeB": False
@@ -374,7 +374,7 @@ class TestCustomScheduleBF16:
     def test_schedule_192x320x64_16bit(self, transA, transB, lds_tr_inst, tr_lds):
         """Tests the 192x320x64 16-bit NN schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -398,7 +398,7 @@ class TestCustomScheduleBF16:
     def test_schedule_256x224x64_16bit_TN(self):
         """Tests the 256x224x64 16-bit TN schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": True, "TransposeB": False
@@ -426,7 +426,7 @@ class TestCustomScheduleBF16:
         NT = not transA and transB
 
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -463,7 +463,7 @@ class TestCustomScheduleBF16:
         NT = not transA and transB
         TN = transA and not transB
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -495,7 +495,7 @@ class TestCustomScheduleBF16:
     def test_schedule_208x256x64_16bit(self, transA, transB, lds_tr_inst,  tr_lds):
         """Tests the 208x256x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
@@ -525,7 +525,7 @@ class TestCustomScheduleBF16:
     def test_schedule_128x224x64_16bit(self, transA, transB, lds_tr_inst,  tr_lds):
         """Tests the 208x256x64 16-bit schedule."""
         kernel = create_base_kernel()
-        dtype_16bit = _mock_dtype(is_16bit=True, num_bytes=2)
+        dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
         kernel["ProblemType"].update({
             "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
             "TransposeA": transA, "TransposeB": transB
