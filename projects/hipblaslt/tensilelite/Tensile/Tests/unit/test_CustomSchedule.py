@@ -21,26 +21,56 @@
 ################################################################################
 
 import pytest
+from typing import Optional, Any
 
+from Tensile.Common import IsaVersion
+from Tensile.Common.Architectures import SUPPORTED_ISA
+from Tensile.Common.Capabilities import makeIsaInfoMap
+from Tensile.Common.DataType import DataType
 from Tensile.Components.CustomSchedule import hasCustomSchedule, ScheduleInfo
 from Tensile.Components.CMSValidator import isValid
-from Tensile.Common import IsaVersion
-from Tensile.Common.DataType import DataType
+from Tensile.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters
+from Tensile.Toolchain.Validators import validateToolchain
+
+# Create isaInfoMap once at module level to avoid repeated initialization
+_cxxCompiler = validateToolchain("amdclang++")
+_isaInfoMap = makeIsaInfoMap(SUPPORTED_ISA, _cxxCompiler)
+
+
+def compute_mi_params(kernel):
+    """
+    Compute MI parameters using matrixInstructionToMIParameters and update the kernel.
+    Call this after setting MatrixInstruction, MIWaveTileA/B, and MIWaveGroup.
+    """
+    mi4 = kernel["MatrixInstruction"]
+    mi_wave_tile_a = kernel["MIWaveTileA"]
+    mi_wave_tile_b = kernel["MIWaveTileB"]
+    mi_wave_group = kernel.get("MIWaveGroup", [1, 1])
+    # Construct 9-item MI: [M, N, K, B, BM, WaveTileA, WaveTileB, WaveGroup0, WaveGroup1]
+    mi_bm = 1
+    mi9 = [mi4[0], mi4[1], mi4[2], mi4[3], mi_bm, mi_wave_tile_a, mi_wave_tile_b,
+           mi_wave_group[0] if mi_wave_group else 1, mi_wave_group[1] if len(mi_wave_group) > 1 else 1]
+
+    wavefront_size = kernel.get("WavefrontSize", 64)
+    isa = kernel["ISA"]
+    problem_type = kernel["ProblemType"]
+
+    mi_params = matrixInstructionToMIParameters(
+        mi9, isa, wavefront_size, problem_type, None, _isaInfoMap
+    )
+    kernel["MIInputPerThread"] = mi_params["MIInputPerThread"]
+    kernel["MIInputPerThreadA"] = mi_params["MIInputPerThreadA"]
+    kernel["MIInputPerThreadB"] = mi_params["MIInputPerThreadB"]
 
 
 # Base kernel configuration factory
-def create_base_kernel():
-    mi = [16, 16, 32, 1]  # Default MatrixInstruction
-    wavefront_size = 64   # Default WavefrontSize
-    # MIInputPerThread = MatrixInstM × MatrixInstK × MatrixInstB ÷ WavefrontSize
-    mi_input_per_thread = mi[0] * mi[2] * mi[3] // wavefront_size
-
+def create_base_kernel(kernel_updates: Optional[dict[str, Any]] = None):
     kernel = {
         "UseCustomMainLoopSchedule": True,
         "EnableMatrixInstruction": True,
         "UnrollLoopSwapGlobalReadOrder": False,
         "ISA": IsaVersion(9,5,0),
-        "WavefrontSize": wavefront_size,
+        "WavefrontSize": 64,
         "ProblemType": {
             "DataType": DataType("S"),      # Single/Float (4 bytes)
             "DataTypeA": DataType("S"),
@@ -55,7 +85,7 @@ def create_base_kernel():
         "WaveSeparateGlobalReadA": 0,
         "WaveSeparateGlobalReadB": 0,
         "Use64bShadowLimit" : 1,
-        "MatrixInstruction": mi,
+        "MatrixInstruction": [16,16,32,1],
         "MIWaveGroup": [],
         "LDSTrInst": False,
         "TransposeLDS": 0,
@@ -65,10 +95,19 @@ def create_base_kernel():
         "UseF32XEmulation": False,
         "MIWaveTileA": 2,
         "MIWaveTileB": 2,
-        "MIInputPerThread": mi_input_per_thread,
-        "MIInputPerThreadA": mi_input_per_thread,
-        "MIInputPerThreadB": mi_input_per_thread,
     }
+    
+    if kernel_updates:
+        # Handle nested ProblemType updates
+        if "ProblemType" in kernel_updates:
+            kernel["ProblemType"].update(kernel_updates["ProblemType"])
+            # Create a copy without ProblemType for top-level update
+            remaining_updates = {k: v for k, v in kernel_updates.items() if k != "ProblemType"}
+            kernel.update(remaining_updates)
+        else:
+            kernel.update(kernel_updates)
+    
+    compute_mi_params(kernel)
     return kernel
 
 class TestCustomScheduleBF16:
@@ -88,13 +127,12 @@ class TestCustomScheduleBF16:
         NN = not transA and not transB
         TT = transA and transB
 
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 256, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -130,13 +168,12 @@ class TestCustomScheduleBF16:
     def test_schedule_256x256x128_8bit_TN(self, force_unroll_sub_iter: bool):
         """Tests the 256x256x128 8-bit TNschedule."""
 
-        kernel = create_base_kernel()
         dtype_8bit = DataType("I8")  # Int8 (8-bit, 1 byte)
-        kernel["ProblemType"].update({
-            "DataType": dtype_8bit, "DataTypeA": dtype_8bit, "DataTypeB": dtype_8bit,
-            "TransposeA": True, "TransposeB": False
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_8bit, "DataTypeA": dtype_8bit, "DataTypeB": dtype_8bit,
+                "TransposeA": True, "TransposeB": False
+            },
             "MacroTile0": 256, "MacroTile1": 256, "DepthU": 128,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 0,
             "GlobalReadVectorWidthA": 16, "GlobalReadVectorWidthB": 16, "LocalReadVectorWidth": 16,
@@ -154,13 +191,12 @@ class TestCustomScheduleBF16:
 
     def test_schedule_256x96x64_16bit_TN(self):
         """Tests the 256x96x64 16-bit TN schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": True, "TransposeB": False
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": True, "TransposeB": False
+            },
             "MacroTile0": 256, "MacroTile1": 96, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -181,13 +217,12 @@ class TestCustomScheduleBF16:
         """Tests the 192x256x64 16-bit NN schedule."""
         NN = not transA and not transB
         NT = not transA and transB
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 192, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -216,13 +251,12 @@ class TestCustomScheduleBF16:
     def test_schedule_256x192x64_16bit(self, transA, transB, lds_tr_inst, tr_lds):
 
         """Tests the 256x192x64 16-bit TN schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 256, "MacroTile1": 192, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -241,13 +275,12 @@ class TestCustomScheduleBF16:
     @pytest.mark.parametrize("transA, transB", [(True, False), (False, False), (False, True)])
     def test_schedule_160x256x64_16bit(self, transA, transB):
         """Tests the 160x256x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 160, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -266,13 +299,12 @@ class TestCustomScheduleBF16:
     @pytest.mark.parametrize("transA, transB", [(False, False), (False, True)])
     def test_schedule_256x160x64_16bit(self, transA, transB):
         """Tests the 256x160x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 256, "MacroTile1": 160, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -292,13 +324,12 @@ class TestCustomScheduleBF16:
     @pytest.mark.parametrize("transA, transB", [(True, False), (False, True), (False, False)])
     def test_schedule_256x240x64_16bit(self, transA, transB):
         """Tests the 256x240x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 256, "MacroTile1": 240, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 2, "LocalReadVectorWidth": 8,
@@ -317,13 +348,12 @@ class TestCustomScheduleBF16:
     @pytest.mark.parametrize("transA, transB", [(True, False), (False, False)])
     def test_schedule_256x208x64_16bit(self, transA, transB):
         """Tests the 256x208x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 256, "MacroTile1": 208, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 2, "LocalReadVectorWidth": 8,
@@ -341,13 +371,12 @@ class TestCustomScheduleBF16:
 
     def test_schedule_224x256x64_16bit_TN(self):
         """Tests the 224x256x64 16-bit TN schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": True, "TransposeB": False
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": True, "TransposeB": False
+            },
             "MacroTile0": 224, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -373,13 +402,12 @@ class TestCustomScheduleBF16:
         ])
     def test_schedule_192x320x64_16bit(self, transA, transB, lds_tr_inst, tr_lds):
         """Tests the 192x320x64 16-bit NN schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 192, "MacroTile1": 320, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -397,13 +425,12 @@ class TestCustomScheduleBF16:
 
     def test_schedule_256x224x64_16bit_TN(self):
         """Tests the 256x224x64 16-bit TN schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": True, "TransposeB": False
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": True, "TransposeB": False
+            },
             "MacroTile0": 256, "MacroTile1": 224, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -425,13 +452,12 @@ class TestCustomScheduleBF16:
         NN = not transA and not transB
         NT = not transA and transB
 
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 320, "MacroTile1": 192, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -462,13 +488,12 @@ class TestCustomScheduleBF16:
         """Tests the 240x256x64 16-bit schedule."""
         NT = not transA and transB
         TN = transA and not transB
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 240, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 2, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -494,13 +519,12 @@ class TestCustomScheduleBF16:
         ])
     def test_schedule_208x256x64_16bit(self, transA, transB, lds_tr_inst,  tr_lds):
         """Tests the 208x256x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 208, "MacroTile1": 256, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 2, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -524,13 +548,12 @@ class TestCustomScheduleBF16:
         ])
     def test_schedule_128x224x64_16bit(self, transA, transB, lds_tr_inst,  tr_lds):
         """Tests the 208x256x64 16-bit schedule."""
-        kernel = create_base_kernel()
         dtype_16bit = DataType("H")  # Half (16-bit, 2 bytes)
-        kernel["ProblemType"].update({
-            "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
-            "TransposeA": transA, "TransposeB": transB
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "DataType": dtype_16bit, "DataTypeA": dtype_16bit, "DataTypeB": dtype_16bit,
+                "TransposeA": transA, "TransposeB": transB
+            },
             "MacroTile0": 128, "MacroTile1": 224, "DepthU": 64,
             "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
             "GlobalReadVectorWidthA": 8, "GlobalReadVectorWidthB": 8, "LocalReadVectorWidth": 8,
@@ -550,11 +573,10 @@ class TestCustomScheduleBF16:
 class TestCustomScheduleTF32:
     def test_schedule_192x256x32_TF32(self):
         """Tests the 192x256x32 TF32 TN schedule."""
-        kernel = create_base_kernel()
-        kernel["ProblemType"].update({
-            "TransposeA": True, "TransposeB": False
-        })
-        kernel.update({
+        kernel = create_base_kernel({
+            "ProblemType": {
+                "TransposeA": True, "TransposeB": False
+            },
             "UseF32XEmulation": True,
             "ForceUnrollSubIter": True,
             "MacroTile0": 192, "MacroTile1": 256, "DepthU": 32,

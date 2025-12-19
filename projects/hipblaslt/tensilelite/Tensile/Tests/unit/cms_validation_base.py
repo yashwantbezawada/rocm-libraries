@@ -23,7 +23,7 @@
 # SPDX-License-Identifier: MIT
 ################################################################################
 from abc import abstractmethod
-from typing import Any
+from typing import Any, Optional
 import unittest
 
 from test_CustomSchedule import create_base_kernel, ScheduleInfo
@@ -50,28 +50,14 @@ class CMSValidationTestBase(unittest.TestCase):
         """
         raise NotImplementedError("Subclasses must implement validation_function")
     
-    def setUp(self, kernel_updates: dict[str, Any] | None = None):
+    def setUp(self, kernel_updates: Optional[dict[str, Any]] = None):
         """Initialize kernel and compute number of VMFMAs."""
-        self.kernel = create_base_kernel()
-        if kernel_updates:
-            self.kernel.update(kernel_updates)
+        self.kernel = create_base_kernel(kernel_updates)
         
         self.num_vmfma = self.kernel["MIWaveTileA"] * self.kernel["MIWaveTileB"]
         self.num_vmfma *= self.kernel["DepthU"] // self.kernel["MatrixInstruction"][2]
         if self.kernel.get("UseF32XEmulation", False):
             self.num_vmfma *= 3
-        
-
-        # TODO: Use matrixInstructionToMIParameters from MatrixInstruction.py instead of re-implementing same logic.
-        ASSERT
-        # Compute MIInputPerThread from MatrixInstruction parameters
-        # MIInputPerThread = MatrixInstM × MatrixInstK × MatrixInstB ÷ WavefrontSize
-        mi = self.kernel["MatrixInstruction"]
-        wavefront_size = self.kernel.get("WavefrontSize", 64)
-        mi_input_per_thread = mi[0] * mi[2] * mi[3] // wavefront_size
-        self.kernel["MIInputPerThread"] = mi_input_per_thread
-        self.kernel["MIInputPerThreadA"] = mi_input_per_thread
-        self.kernel["MIInputPerThreadB"] = mi_input_per_thread
         
         # Compute VectorWidth (same algorithm as Solution.py)
         # For BF16: regPerElem = 0.5, so optVW starts at 8
@@ -98,7 +84,7 @@ class CMSValidationTestBase(unittest.TestCase):
         nglshift: int,
         nllshift: int,
         codePathIdx: int,
-        expected_message: str | None,
+        expected_message: Optional[str],
         nllZeroDscnt: bool = False,
         mfmaReorder: list[int] = None,
         snopCode: list[Any] = None,
