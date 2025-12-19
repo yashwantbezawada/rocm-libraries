@@ -239,9 +239,7 @@ typename LnPtrsType::iterator FindLnPtr(LnPtrsType& ln_ptrs,
 void PerformanceConfigLayernorm4DCKForward::HeuristicInit(
     const miopen::layernorm::ProblemDescription& problem)
 {
-#if !MIOPEN_BACKEND_HIP || !MIOPEN_USE_COMPOSABLEKERNEL
-    std::ignore = problem;
-#else
+#if MIOPEN_BACKEND_HIP && MIOPEN_USE_COMPOSABLEKERNEL
     switch(problem.GetXDesc().GetType())
     {
     case miopenHalf: Init<F16, F16, F16, F16, F16>(problem); break;
@@ -255,6 +253,8 @@ void PerformanceConfigLayernorm4DCKForward::HeuristicInit(
     case miopenInt64:
     default: MIOPEN_THROW("Unsupported datatype");
     }
+#else
+    std::ignore = problem;
 #endif
 }
 
