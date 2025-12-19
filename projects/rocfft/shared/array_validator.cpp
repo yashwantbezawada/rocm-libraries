@@ -19,545 +19,418 @@
 // THE SOFTWARE.
 
 #include <iostream>
-#include <numeric>
-#include <unordered_set>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <vector>
 
 #include "arithmetic.h"
 #include "array_validator.h"
-#include "increment.h"
 
-// Check a 2D array for collisions.
-// The 2D case can be determined via a number-theoretic argument.
-bool valid_length_stride_2d(const size_t l0, const size_t l1, const size_t s0, const size_t s1)
+namespace
 {
-    if(s0 == s1)
-        return false;
-    const auto c = std::lcm(s0, s1);
-    return !((s0 * (l0 - 1) >= c) && (s1 * (l1 - 1) >= c));
-}
-
-// Compare a 1D direction with a multi-index hyperface for collisions.
-bool valid_length_stride_1d_multi(const unsigned int        idx,
-                                  const std::vector<size_t> l,
-                                  const std::vector<size_t> s,
-                                  const int                 verbose)
-{
-    size_t              l0{0}, s0{0};
-    std::vector<size_t> l1{}, s1{};
-    for(unsigned int i = 0; i < l.size(); ++i)
+    struct array_validator_exception : std::runtime_error
     {
-        if(i == idx)
+        using std::runtime_error::runtime_error;
+    };
+
+    struct array_axis
+    {
+        array_axis(size_t length, size_t stride)
+            : l(length)
+            , s(stride)
         {
-            l0 = l[i];
-            s0 = s[i];
         }
-        else
+
+        const size_t& length() const
         {
-            l1.push_back(l[i]);
-            s1.push_back(s[i]);
+            return l;
         }
-    }
-
-    if(verbose > 4)
-    {
-        std::cout << "l0: " << l0 << "\ts0: " << s0 << std::endl;
-    }
-
-    // We only need to go to the maximum pointer offset for (index, s1), wherein
-    // 0 <= index < l1 (element-wise inequalities: max index values are l1 - 1):
-    const auto max_offset
-        = std::inner_product(l1.begin(), l1.end(), s1.begin(), static_cast<size_t>(0))
-          - sum(s1.begin(), s1.end());
-    std::unordered_set<size_t> a0{};
-    for(size_t i = 1; i < l0; ++i)
-    {
-        const auto val = i * s0;
-        if(val <= max_offset)
-            a0.insert(val);
-        else
-            break;
-    }
-
-    if(verbose > 5)
-    {
-        std::cout << "a0:";
-        for(auto i : a0)
-            std::cout << " " << i;
-        std::cout << std::endl;
-
-        std::cout << "l1:";
-        for(auto i : l1)
-            std::cout << " " << i;
-        std::cout << std::endl;
-
-        std::cout << "s1:";
-        for(auto i : s1)
-            std::cout << " " << i;
-        std::cout << std::endl;
-    }
-
-    // TODO: this can be multi-threaded, since find(...) is thread-safe.
-    std::vector<size_t> index(l1.size());
-    std::fill(index.begin(), index.end(), 0);
-    do
-    {
-        const auto i
-            = std::inner_product(index.begin(), index.end(), s1.begin(), static_cast<size_t>(0));
-        if(i > 0 && (i % s0 == 0))
+        const size_t& stride() const
         {
-            // TODO: use an ordered set and binary search
-            if(verbose > 6)
-                std::cout << i << std::endl;
-            if(a0.find(i) != a0.end())
+            return s;
+        }
+
+        bool operator==(const array_axis& other) const
+        {
+            return l == other.l && s == other.s;
+        }
+
+        bool operator<(const array_axis& other) const
+        {
+            return s < other.s || (s == other.s && l < other.l);
+        }
+
+        size_t idx_last_entry() const
+        {
+            return s * (l - 1);
+        }
+
+    private:
+        size_t l;
+        size_t s;
+    };
+
+    struct nontrivial_array_t
+    {
+
+    public:
+        nontrivial_array_t(const std::vector<array_axis>& axes)
+        {
+            dimensions.clear();
+            for(size_t dim = 0; dim < axes.size(); dim++)
             {
-                if(verbose > 4)
+                if(axes[dim].length() == 0) // trivial degenerate case
                 {
-                    std::cout << "l0: " << l0 << "\ts0: " << s0 << std::endl;
-                    std::cout << "l1:";
-                    for(const auto li : l1)
-                        std::cout << " " << li;
-                    std::cout << " s1:";
-                    for(const auto si : s1)
-                        std::cout << " " << si;
-                    std::cout << std::endl;
-                    std::cout << "Found duplicate: " << i << std::endl;
+                    std::stringstream info;
+                    info << "Zero length detected along dimension " << dim;
+                    throw array_validator_exception(info.str());
+                }
+                if(axes[dim].length() == 1)
+                    continue; // trivial lengths are ignored from considerations
+
+                if(axes[dim].stride() == 0) // trivial degenerate case
+                {
+                    std::stringstream info;
+                    info << "Zero stride for non-unit length detected along dimension " << dim;
+                    throw array_validator_exception(info.str());
+                }
+                dimensions.emplace_back(axes[dim]);
+            }
+            std::sort(dimensions.begin(), dimensions.end());
+            // dimensions contains only the non-trivial array axes (lengths > 1 and non-zero strides),
+            // sorted by increasing stride values
+        }
+
+        nontrivial_array_t(const std::vector<size_t>& lengths, const std::vector<size_t>& strides)
+        {
+            if(lengths.size() != strides.size())
+                throw array_validator_exception("Inconsistent sizes between lengths and strides");
+            std::vector<array_axis> axes;
+            for(size_t dim = 0; dim < lengths.size(); dim++)
+                axes.emplace_back(lengths[dim], strides[dim]);
+            nontrivial_array_t tmp(axes);
+            *this = std::move(tmp);
+        }
+
+        // for sorting sub-arrays
+        bool operator<(const nontrivial_array_t& b) const
+        {
+            if(size() != b.size())
+                return size() < b.size();
+            return dimensions < b.dimensions;
+        }
+        bool is_self_aliasing() const
+        {
+            return has_conflicts</*check_conflicts_for_subarrays = */ true>();
+        }
+
+        inline size_t size() const
+        {
+            return dimensions.size();
+        }
+
+    private:
+        std::vector<array_axis> dimensions;
+
+        // generates all possible ways to split the current arrays' axes in two sub-arrays of minimum size 1
+        std::set<std::pair<nontrivial_array_t, nontrivial_array_t>> get_all_splits() const
+        {
+            std::set<std::pair<nontrivial_array_t, nontrivial_array_t>> ret;
+            if(size() <= 1)
+                return ret;
+            for(size_t small_array_sz = 1; small_array_sz <= size() / 2; small_array_sz++)
+            {
+                std::vector<size_t> mask(size(), 0);
+                std::fill(mask.begin() + size() - small_array_sz, mask.end(), 1);
+                do
+                {
+                    std::vector<array_axis> large_array_axes = dimensions;
+                    std::vector<array_axis> small_array_axes;
+                    std::vector<int>        current_subset;
+                    auto                    it = large_array_axes.begin();
+                    for(size_t idx = 0; idx < size(); ++idx)
+                    {
+                        if(mask[idx] == 0)
+                        {
+                            it++;
+                            continue;
+                        }
+                        small_array_axes.emplace_back(dimensions[idx]);
+                        large_array_axes.erase(it);
+                    }
+                    if(large_array_axes < small_array_axes)
+                    {
+                        // if size() is even, this is required to avoid duplications
+                        std::swap(small_array_axes, large_array_axes);
+                    }
+                    std::pair<nontrivial_array_t, nontrivial_array_t> to_add(small_array_axes,
+                                                                             large_array_axes);
+                    ret.insert(to_add);
+                } while(std::next_permutation(mask.begin(), mask.end()));
+            }
+            return ret;
+        }
+        // computes the least common multiple of all strides
+        size_t strides_lcm() const
+        {
+            if(size() < 1)
+                throw std::runtime_error(
+                    "nontrivial_array_t::strides_lcm() cannot be invoked by empty arrays");
+
+            return std::accumulate(
+                dimensions.begin() + 1,
+                dimensions.end(),
+                dimensions[0].stride(),
+                [](size_t ret, const array_axis& axis) { return std::lcm(ret, axis.stride()); });
+        }
+        // computes the greatest common divisor of all strides
+        size_t strides_gcd() const
+        {
+            if(size() < 1)
+                throw std::runtime_error(
+                    "nontrivial_array_t::strides_gcd() cannot be invoked by empty arrays");
+
+            return std::accumulate(
+                dimensions.begin() + 1,
+                dimensions.end(),
+                dimensions[0].stride(),
+                [](size_t ret, const array_axis& axis) { return std::gcd(ret, axis.stride()); });
+        }
+
+        size_t nondegenerate_min_idx() const
+        {
+            return std::accumulate(
+                dimensions.begin(), dimensions.end(), 0ULL, [](size_t acc, const array_axis& axis) {
+                    return acc + axis.stride();
+                });
+        }
+
+        size_t nondegenerate_max_idx() const
+        {
+            return std::accumulate(
+                dimensions.begin(), dimensions.end(), 0ULL, [](size_t acc, const array_axis& axis) {
+                    return acc + axis.idx_last_entry();
+                });
+        }
+
+        template <bool check_conflicts_for_subarrays>
+        bool has_conflicts() const
+        {
+            if(dimensions.size() < 2)
+            {
+                // nontrivial lengths associated with a zero stride are excluded by construction
+                // --> no conflicts
+                return false;
+            }
+            if(dimensions.size() == 2)
+            {
+                const auto c = strides_lcm();
+                return std::all_of(
+                    dimensions.begin(), dimensions.end(), [=](const array_axis& axis) {
+                        return axis.idx_last_entry() >= c;
+                    });
+            }
+            // find all ways to split current array in two sub-arrays
+            const std::set<std::pair<nontrivial_array_t, nontrivial_array_t>> all_splits
+                = get_all_splits();
+            if constexpr(check_conflicts_for_subarrays)
+            {
+                // check for degenerate conflicts first, i.e., conflicts that do not require a
+                // non-zero index value along some axis
+                // (cheaper, lower-dimensional checks)
+                if(std::any_of(all_splits.begin(),
+                               all_splits.end(),
+                               [](const std::pair<nontrivial_array_t, nontrivial_array_t>& split) {
+                                   // no need to check for self-aliasing of subarrays of subarrays
+                                   constexpr bool check_splits_in_children = false;
+                                   return split.first.has_conflicts<check_splits_in_children>()
+                                          || split.second.has_conflicts<check_splits_in_children>();
+                               }))
+                {
+                    return true;
+                }
+            }
+            // check conflicts between splits
+            for(const auto& split : all_splits)
+            {
+                const nontrivial_array_t& small_subarray = split.first;
+                const nontrivial_array_t& large_subarray = split.second;
+
+                const size_t lcm
+                    = std::lcm(small_subarray.strides_gcd(), large_subarray.strides_gcd());
+                const size_t range_min = std::max(small_subarray.nondegenerate_min_idx(),
+                                                  large_subarray.nondegenerate_min_idx());
+                const size_t range_max = std::min(small_subarray.nondegenerate_max_idx(),
+                                                  large_subarray.nondegenerate_max_idx());
+                for(size_t possible_match = lcm * DivRoundingUp(range_min, lcm);
+                    possible_match <= range_max;
+                    possible_match += lcm)
+                {
+                    if(small_subarray.reaches(possible_match)
+                       && large_subarray.reaches(possible_match))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // returns true iff the diophantine equation
+        // sum(x[i]*dimensions[i].stride()) == idx_to_check
+        // has a solution in valid range, i.e., a solution such that 0 <= x[i] < dimensions[i].length()
+        // for all x[i]
+        bool reaches(size_t idx_to_check) const
+        {
+            if(size() == 0)
+                throw std::logic_error("nontrivial_array_t::reaches invoked on an empty array...");
+            if(idx_to_check == 0)
+                return true; // trivial homogeneouys solution to homogeneous equation
+            switch(size())
+            {
+            case 1:
+            {
+                // trivial equation:
+                return idx_to_check % dimensions[0].stride() == 0
+                       && idx_to_check <= dimensions[0].idx_last_entry();
+            }
+            case 2:
+            {
+                const size_t& s0 = dimensions[0].stride();
+                const size_t& s1 = dimensions[1].stride();
+                // we need to find solutions to p*s0 + q*s1 = idx_to_check;
+                ptrdiff_t  p, q; // Bezout's coefficients
+                const auto gcd = ext_euclide_gcd(s0, s1, p, q);
+                if(idx_to_check % gcd != 0)
+                    return false;
+                // --> p*s0 + q*s1 = gcd
+                const ptrdiff_t scale = static_cast<ptrdiff_t>(idx_to_check / gcd);
+                p *= scale;
+                q *= scale;
+                // --> p*s0 + q*s1 = idx_to_check, now (particular solution)
+#ifndef NDEBUG
+                // check the particular solution
+                if(p * static_cast<ptrdiff_t>(s0) + q * static_cast<ptrdiff_t>(s1)
+                   != static_cast<ptrdiff_t>(idx_to_check))
+                {
+                    std::stringstream info;
+                    info << "Incorrect particular solution: \n"
+                         << "\t(p, q) = (" << p << ", " << q << ")\n"
+                         << "\tp*s0 + q*s1 = "
+                         << p * static_cast<ptrdiff_t>(s0) + q * static_cast<ptrdiff_t>(s1)
+                         << " != " << idx_to_check << "\n";
+                    throw std::logic_error(info.str());
+                }
+#endif
+                const ptrdiff_t l0 = static_cast<ptrdiff_t>(dimensions[0].length());
+                const ptrdiff_t l1 = static_cast<ptrdiff_t>(dimensions[1].length());
+                // check if a particular solution exists in range, i.e., if there is
+                // an integer k such that
+                // 0 <= p + k * s1 <= dimensions[0].length() - 1;
+                // and
+                // 0 <= q - k * s0 <= dimensions[1].length() - 1;
+                // then a solution exists and idx_to_check can be reached.
+                const ptrdiff_t min_k = std::max(divUp(-p, s1), divUp(q - l1 + 1, s0));
+                const ptrdiff_t max_k = std::min(divDown(l0 - 1 - p, s1), divDown(q, s0));
+                return min_k <= max_k;
+            }
+            default:
+            {
+                // linear diophantine equation with more than 2 unknowns
+                // --> scope possible solutions
+                // TODO: refine logic below...
+                auto sub_axes = dimensions;
+                sub_axes.erase(sub_axes.begin()); // remove the dimensions[0]
+                nontrivial_array_t sub_array(sub_axes);
+                for(size_t k = 1; k * dimensions[0].stride() <= idx_to_check; k++)
+                {
+                    if(sub_array.reaches(idx_to_check - k * dimensions[0].stride()))
+                        return true;
                 }
                 return false;
             }
-        }
-    } while(increment_rowmajor(index, l1));
-
-    return true;
-}
-
-// Compare a hyperface with another hyperface for collisions.
-bool valid_length_stride_multi_multi(const std::vector<size_t> l0,
-                                     const std::vector<size_t> s0,
-                                     const std::vector<size_t> l1,
-                                     const std::vector<size_t> s1)
-{
-    std::unordered_set<size_t> a0{};
-
-    // We only need to go to the min between the max of (index0, s0) and the max
-    // of (index1, s1), wherein 0 <= index{i} < l{i} (i in {0,1}, element-wise
-    // inequalities: max index values are l{i} - 1):
-    const auto max_offset
-        = std::min(std::inner_product(l1.begin(), l1.end(), s1.begin(), static_cast<size_t>(0))
-                       - sum(s1.begin(), s1.end()),
-                   std::inner_product(l0.begin(), l0.end(), s0.begin(), static_cast<size_t>(0))
-                       - sum(s0.begin(), s0.end()));
-
-    std::vector<size_t> index0(l0.size()); // TODO: check this
-    std::fill(index0.begin(), index0.end(), 0);
-    do
-    {
-        const auto i
-            = std::inner_product(index0.begin(), index0.end(), s0.begin(), static_cast<size_t>(0));
-        if(i > 0 && i <= max_offset)
-            a0.insert(i);
-    } while(increment_rowmajor(index0, l0));
-
-    std::vector<size_t> index1(l1.size());
-    std::fill(index1.begin(), index1.end(), 0);
-    do
-    {
-        const auto i
-            = std::inner_product(index1.begin(), index1.end(), s1.begin(), static_cast<size_t>(0));
-        if(i > 0 && i <= max_offset)
-        {
-            // TODO: use an ordered set and binary search
-            if(a0.find(i) != a0.end())
-            {
-                return false;
             }
         }
-    } while(increment_rowmajor(index1, l1));
-
-    return true;
-}
-
-bool valid_length_stride_3d(const std::vector<size_t>& l,
-                            const std::vector<size_t>& s,
-                            const int                  verbose)
-{
-    // Check that 2D faces are valid:
-    if(!valid_length_stride_2d(l[0], l[1], s[0], s[1]))
-        return false;
-    if(!valid_length_stride_2d(l[0], l[2], s[0], s[2]))
-        return false;
-    if(!valid_length_stride_2d(l[1], l[2], s[1], s[2]))
-        return false;
-
-    // If the 2D faces are valid, check an axis vs a face for collisions:
-    bool invalid = false;
-#ifdef _OPENMP
-#pragma omp parallel for
+        /**
+         * @brief computes the greatest common divisor between two (strictly positive) integers
+         * via the extended Euclid algorithm, with Bezout's coefficients p and q such that
+         * gcd(a, b) = p*a + q*b as a side result.
+         * @param[in] a, b: strictly positive integers
+         * @param[out] p, q: Bezout's coefficients
+         * returns greatest common divisor between a and b
+         */
+        static size_t ext_euclide_gcd(size_t r_k, size_t r_kp1, ptrdiff_t& p, ptrdiff_t& q)
+        {
+            if(r_k == 0 || r_kp1 == 0)
+                throw std::invalid_argument(
+                    "nontrivial_array_t::ext_euclide_gcd: invalid (zero) value for a or b");
+#ifndef NDEBUG
+            // save for consistency check
+            const ptrdiff_t a = static_cast<ptrdiff_t>(r_k);
+            const ptrdiff_t b = static_cast<ptrdiff_t>(r_kp1);
 #endif
-    for(int idx = 0; idx < 3; ++idx)
-    {
-        if(!valid_length_stride_1d_multi(idx, l, s, verbose))
-        {
-#ifdef _OPENMP
-#pragma omp cancel for
+            p = 1, q = 0;
+            ptrdiff_t  p_kp1 = 0, q_kp1 = 1;
+            const bool swap_needed = r_k < r_kp1;
+            if(swap_needed)
+                std::swap(r_k, r_kp1);
+            while(r_kp1 != 0)
+            {
+                size_t    r_kp2 = r_k % r_kp1;
+                ptrdiff_t ratio = (r_k / r_kp1);
+                ptrdiff_t p_kp2 = p - ratio * p_kp1;
+                ptrdiff_t q_kp2 = q - ratio * q_kp1;
+                r_k             = r_kp1;
+                r_kp1           = r_kp2;
+                q = q_kp1, p = p_kp1;
+                q_kp1 = q_kp2, p_kp1 = p_kp2;
+            }
+            if(swap_needed)
+                std::swap(p, q);
+#ifndef NDEBUG
+            // check on Bezout's coefficients
+            if(p * a + q * b != static_cast<ptrdiff_t>(r_k))
+            {
+                std::stringstream info;
+                info << "Incorrect Bezout's coefficient: \n"
+                     << "\tcomputed gcd(" << a << ", " << b << "): " << r_k << "\n"
+                     << "\t(p, q) = (" << p << ", " << q << ")\n"
+                     << "\tp*s0 + q*s1 = " << p * a + q * b << "\n";
+                throw std::logic_error(info.str());
+            }
 #endif
-            invalid = true;
+            return r_k;
         }
-    }
-    if(invalid)
-        return false;
-    return true;
-}
-
-bool valid_length_stride_4d(const std::vector<size_t>& l,
-                            const std::vector<size_t>& s,
-                            const int                  verbose)
-{
-    if(l.size() != 4)
-    {
-        throw std::runtime_error("Incorrect dimensions for valid_length_stride_4d");
-    }
-
-    // Check that 2D faces are valid:
-    for(int idx0 = 0; idx0 < 3; ++idx0)
-    {
-        for(int idx1 = idx0 + 1; idx1 < 4; ++idx1)
+        // returns the smallest value x s.t. x*b >= a regardless of the sign of a (needs b > 0)
+        // NOTE: different than DivRoundingUp for negative values of a
+        static inline ptrdiff_t divUp(ptrdiff_t a, ptrdiff_t b)
         {
-            if(!valid_length_stride_2d(l[idx0], l[idx1], s[idx0], s[idx1]))
-                return false;
+            return a / b + (a % b > 0 ? 1 : 0);
         }
-    }
-
-    bool invalid = false;
-    // Check that 1D vs 3D faces are valid:
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-    for(int idx0 = 0; idx0 < 4; ++idx0)
-    {
-        if(!valid_length_stride_1d_multi(idx0, l, s, verbose))
+        // returns the largest value x s.t. x*b <= a regardless of the sign of a (needs b > 0)
+        static inline ptrdiff_t divDown(ptrdiff_t a, ptrdiff_t b)
         {
-#ifdef _OPENMP
-#pragma omp cancel for
-#endif
-            invalid = true;
+            return a / b - (a % b < 0 ? 1 : 0);
         }
-    }
-    if(invalid)
-        return false;
-
-    // Check that 2D vs 2D faces are valid:
-
-    // First, get all the permutations
-    std::vector<std::vector<size_t>> perms;
-    std::vector<size_t>              v(l.size());
-    std::fill(v.begin(), v.begin() + 2, 0);
-    std::fill(v.begin() + 2, v.end(), 1);
-    do
-    {
-        perms.push_back(v);
-        if(verbose > 3)
-        {
-            std::cout << "v:";
-            for(const auto i : v)
-            {
-                std::cout << " " << i;
-            }
-            std::cout << "\n";
-        }
-    } while(std::next_permutation(v.begin(), v.end()));
-    // TODO: permutations a and b are equivalent if they complement one another,
-    // i.e., if a + b == 1 element-wise ([l0, s0] swap roles with [l1, s1] below).
-    // Only half the permutations are not redundant, one could/should reduce the
-    // workload below by half.
-
-    // Then loop over all of the permutations.
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-    for(size_t iperm = 0; iperm < perms.size(); ++iperm)
-    {
-        std::vector<size_t> l0;
-        std::vector<size_t> s0;
-        std::vector<size_t> l1;
-        std::vector<size_t> s1;
-        for(size_t i = 0; i < l.size(); ++i)
-        {
-            if(perms[iperm][i] == 0)
-            {
-                l0.push_back(l[i]);
-                s0.push_back(s[i]);
-            }
-            else
-            {
-                l1.push_back(l[i]);
-                s1.push_back(s[i]);
-            }
-        }
-
-        if(verbose > 3)
-        {
-            std::cout << "\tl0:";
-            for(const auto i : l0)
-            {
-                std::cout << " " << i;
-            }
-            std::cout << "\n";
-            std::cout << "\ts0:";
-            for(const auto i : s0)
-            {
-                std::cout << " " << i;
-            }
-            std::cout << "\n";
-            std::cout << "\tl1:";
-            for(const auto i : l1)
-            {
-                std::cout << " " << i;
-            }
-            std::cout << "\n";
-            std::cout << "\ts1:";
-            for(const auto i : s1)
-            {
-                std::cout << " " << i;
-            }
-            std::cout << "\n";
-        }
-
-        if(!valid_length_stride_multi_multi(l0, s0, l1, s1))
-        {
-#ifdef _OPENMP
-#pragma omp cancel for
-#endif
-            invalid = true;
-        }
-    }
-    if(invalid)
-        return false;
-
-    return true;
-}
-
-bool valid_length_stride_generald(const std::vector<size_t> l,
-                                  const std::vector<size_t> s,
-                                  const int                 verbose)
-{
-    if(verbose > 2)
-    {
-        std::cout << "checking dimension " << l.size() << std::endl;
-    }
-
-    // Recurse on d-1 hyper-faces:
-    for(unsigned int idx = 0; idx < l.size(); ++idx)
-    {
-        std::vector<size_t> l0;
-        std::vector<size_t> s0;
-        for(size_t i = 0; i < l.size(); ++i)
-        {
-            if(i != idx)
-            {
-                l0.push_back(l[i]);
-                s0.push_back(s[i]);
-            }
-        }
-        if(!array_valid(l0, s0, verbose))
-            return false;
-    }
-
-    // Handle the 1D vs (N-1) case:
-    for(unsigned int idx = 0; idx < l.size(); ++idx)
-    {
-        if(!valid_length_stride_1d_multi(idx, l, s, verbose))
-            return false;
-    }
-
-    for(size_t dim0 = 2; dim0 <= l.size() / 2; ++dim0)
-    {
-        const size_t dim1 = l.size() - dim0;
-        if(verbose > 2)
-            std::cout << "dims: " << dim0 << " " << dim1 << std::endl;
-
-        // We iterate over all permutations of an array of length l.size() which contains dim0 zeros
-        // and dim1 ones.  We start with {0, ..., 0, 1, ... 1} to guarantee that we hit all the
-        // possibilities.
-
-        // First, get all the permutations
-        std::vector<std::vector<size_t>> perms;
-        std::vector<size_t>              v(l.size());
-        std::fill(v.begin(), v.begin() + dim1, 0);
-        std::fill(v.begin() + dim1, v.end(), 1);
-        do
-        {
-            perms.push_back(v);
-            if(verbose > 3)
-            {
-                std::cout << "v:";
-                for(const auto i : v)
-                {
-                    std::cout << " " << i;
-                }
-                std::cout << "\n";
-            }
-
-        } while(std::next_permutation(v.begin(), v.end()));
-
-        bool invalid = false;
-        // Then loop over all of the permutations.
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-        for(size_t iperm = 0; iperm < perms.size(); ++iperm)
-        {
-            std::vector<size_t> l0;
-            std::vector<size_t> s0;
-            std::vector<size_t> l1;
-            std::vector<size_t> s1;
-
-            for(size_t i = 0; i < l.size(); ++i)
-            {
-                if(perms[iperm][i] == 0)
-                {
-                    l0.push_back(l[i]);
-                    s0.push_back(s[i]);
-                }
-                else
-                {
-                    l1.push_back(l[i]);
-                    s1.push_back(s[i]);
-                }
-            }
-
-            if(verbose > 3)
-            {
-                std::cout << "\tl0:";
-                for(const auto i : l0)
-                {
-                    std::cout << " " << i;
-                }
-                std::cout << "\n";
-                std::cout << "\ts0:";
-                for(const auto i : s0)
-                {
-                    std::cout << " " << i;
-                }
-                std::cout << "\n";
-                std::cout << "\tl1:";
-                for(const auto i : l1)
-                {
-                    std::cout << " " << i;
-                }
-                std::cout << "\n";
-                std::cout << "\ts1:";
-                for(const auto i : s1)
-                {
-                    std::cout << " " << i;
-                }
-                std::cout << "\n";
-            }
-
-            if(!valid_length_stride_multi_multi(l0, s0, l1, s1))
-            {
-#ifdef _OPENMP
-#pragma omp cancel for
-#endif
-                invalid = true;
-            }
-        }
-        if(invalid)
-            return false;
-    }
-
-    return true;
-}
-
-bool sort_by_stride(const std::pair<size_t, size_t>& ls0, const std::pair<size_t, size_t>& ls1)
-{
-    return ls0.second < ls1.second;
+    };
 }
 
 bool array_valid(const std::vector<size_t>& length,
                  const std::vector<size_t>& stride,
                  const int                  verbose)
 {
-    if(length.size() != stride.size())
+    try
+    {
+        nontrivial_array_t array(length, stride);
+        return !array.is_self_aliasing();
+    }
+    catch(const array_validator_exception& e)
+    {
+        if(verbose)
+            std::cout << e.what() << std::endl;
         return false;
-
-    // If a length is 1, then the stride is irrelevant.
-    // If a length is > 1, then the corresponding stride must be > 1.
-    std::vector<size_t> l{}, s{};
-    for(unsigned int i = 0; i < length.size(); ++i)
-    {
-        if(length[i] > 1)
-        {
-            if(stride[i] == 0)
-                return false;
-            l.push_back(length[i]);
-            s.push_back(stride[i]);
-        }
     }
-
-    if(length.size() > 1)
+    catch(...)
     {
-        // Check happy path.
-        bool                                   happy_path = true;
-        std::vector<std::pair<size_t, size_t>> ls;
-        for(size_t idx = 0; idx < length.size(); ++idx)
-        {
-            ls.push_back(std::pair(length[idx], stride[idx]));
-        }
-        std::sort(ls.begin(), ls.end(), sort_by_stride);
-
-        if(verbose > 2)
-        {
-            for(size_t idx = 0; idx < ls.size(); ++idx)
-            {
-                std::cout << ls[idx].first << "\t" << ls[idx].second << "\n";
-            }
-        }
-
-        for(size_t idx = 1; idx < ls.size(); ++idx)
-        {
-            if(ls[idx].second < ls[idx - 1].first * ls[idx - 1].second)
-            {
-                happy_path = false;
-                break;
-            }
-        }
-        if(happy_path)
-        {
-            if(verbose > 2)
-            {
-                std::cout << "happy path\n";
-            }
-            return true;
-        }
+        throw;
     }
-
-    switch(l.size())
-    {
-    case 0:
-        return true;
-        break;
-    case 1:
-        return s[0] != 0;
-        break;
-    case 2:
-    {
-        return valid_length_stride_2d(l[0], l[1], s[0], s[1]);
-        break;
-    }
-    case 3:
-    {
-        return valid_length_stride_3d(l, s, verbose);
-        break;
-    }
-    case 4:
-    {
-        return valid_length_stride_4d(l, s, verbose);
-        break;
-    }
-    default:
-        return valid_length_stride_generald(l, s, verbose);
-        return true;
-    }
-
-    return true;
 }
