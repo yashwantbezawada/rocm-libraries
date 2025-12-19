@@ -2304,10 +2304,8 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
         syncTable = [
                     -1, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
 
-
                     6, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA0"),
                     11, SWaitCnt(dscnt=6, vlcnt=-1, vscnt=-1, comment="wait for all LRA0"),
-
 
                     18, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB0"),
                     23, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB0"),
@@ -2318,8 +2316,6 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
 
                     47, SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRB3"),
                     51, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRB3"),
-
-
 
                     60, SWaitCnt(dscnt=4, vlcnt=-1, vscnt=-1, comment="wait for first 2 LRA3"),
                     65, SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="wait for all LRA3"),
@@ -2332,41 +2328,32 @@ def _get_schedule_192x128x32_TF32(kernel, useLDSTr, TLDS):
             'SYNC'  : [syncTable[::2]],
             'GRIncA': [[0,0,0,1,1,1,2,2,2]],
             'GRIncB': [[3,3,3,4,4,4,5,5,5]],
-            # LDS reads into first 4 vgprs of Valu!_X!_I!+offset, then next four into Valu!_T!_I!+offset
-            #  in order to avoid copies in the cvt code
-
             #  - LRA0 + PACKA0 needs to be done before 1/4 MFMAs - index 18
             'LRA0': [[0,1,2,3,4,5]],
-             # First two LRA0 need to be done by 7, all LRA0 done at 11
+            # First two LRA0 need to be done by 7, all LRA0 done at 11
             'PackA0' : [[7]*4 + [8]*10 + [9]*10 + [12]*4 + [13]*20 + [14]*8 + [15]*8 + [16]*8],
-
             #  - LBR0 + PACKB0 needs to be done before 2/4 MFMAs - index 36
             'LRB0': [[12,13,14,15]],
              # First two LRB0 need to be done at 18, all LRB0 done by 23
             #'PackB0' : [[19]*4 + [20]*20 + [22]*4 + [23]*4 + [24]*4 + [25]*4 + [26]*4 + [27]*4 ],
             'PackB0' : [create_range(19,4,22, repeat=3) +  create_range(24,12,35, repeat=3) ],
-            # Pack code contains cvt ops for converting fp32 to bf16. A and B cvt ops are identical.
-            # There are 24 ops per block of 3 mfmas.
-            # This example puts all cvt ops for one mfma in a single block, but they should be split up
-            #'GRB': [[22,22] + [23,23] + [24,24] + [25,25]],
             'GRB': [[36,36] + [37,37] + [38,38] + [39,39]],
             'GRA': [[35,35]*6],
-            'LRSA': [[16]],
-            'LRSB': [[16]],
+            'LRSA': [[36]],
+            'LRSB': [[36]],
             'LWSA': [[52]],
             'LWSB': [[52]],
             'LCC': [[71, 71]],
-
             # we need a barrier on the previous GRA&GRB
             #  - LRB3 + PACKB3 needs to start after 2/4 MFMAs - index 36
             'LRB3': [[41, 42, 43, 44]],
              # First two LRB3 need to be done by 43, all LRB3 done at 48 
-            'PackB3' : [[48]*4 + [49]*7 + [50]*7 + [52]*6 + [53]*4 + [54]*20],
+            'PackB3' : [create_range(48,12,71, repeat=4)],
 
             #  - LRA3 + PACKA3 needs to start after 3/4 MFMAs - index 54
             'LRA3': [[54,55,56,57,58,59]],
              # First two LRA3 need to be done by 61, all LRB0 done at 65. 
-            'PackA3' : [[61]*4 + [62]*20 + [66]*4 + [67]*20 + [68]*24],
+            'PackA3' : [create_range(61,12,71, repeat=6)],
 
         }
 
